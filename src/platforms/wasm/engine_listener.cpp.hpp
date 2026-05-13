@@ -19,6 +19,8 @@
 #include "platforms/wasm/active_strip_data.h"
 #include "platforms/wasm/js.h"
 #include "platforms/wasm/js_bindings.h"
+#include "fl/math/screenmap.h"   // for ScreenMap + vec2f (auto-default layout)
+#include "fl/stl/vector.h"       // for fl::vector
 
 namespace fl {
 
@@ -43,6 +45,32 @@ void EngineListener::onStripAdded(CLEDController *strip, u32 num_leds) {
     ActiveStripData &active_strips = ActiveStripData::Instance();
     int id = active_strips.getIdTracker().getOrCreateId(strip);
     jsOnStripAdded(id, num_leds);
+
+    // Auto-register a default horizontal-line ScreenMap so sketches that don't
+    // explicitly call .setScreenMap() still render in the WASM viewer. If the
+    // user calls .setScreenMap() afterwards, onCanvasUiSet() will overwrite
+    // this entry in ActiveStripData with the user-provided layout.
+    //
+    // Multi-strip layout: stack horizontal strips on parallel rows, separated
+    // vertically by FASTLED_WASM_STRIP_ROW_SPACING units. Strip with id=k →
+    // y = k * spacing. Avoids the "all strips at y=0" bug where multiple
+    // strips would overlap pixel-for-pixel, and keeps bloom halos from rows
+    // bleeding into each other.
+    #ifndef FASTLED_WASM_STRIP_ROW_SPACING
+    #define FASTLED_WASM_STRIP_ROW_SPACING 4.0f
+    #endif
+    if (!active_strips.hasScreenMap(id)) {
+        const u32 n = num_leds;
+        const float y_row = static_cast<float>(id) * FASTLED_WASM_STRIP_ROW_SPACING;
+        fl::vector<vec2f> coords;
+        coords.reserve(n);
+        for (u32 i = 0; i < n; ++i) {
+            coords.push_back(vec2f{static_cast<float>(i), y_row});
+        }
+        ScreenMap default_map(coords.data(), n, 0.2f);   // small dots, minimal bloom halo
+        active_strips.updateScreenMap(id, default_map);  // store in ActiveStripData
+        _jsSetCanvasSize(id, default_map);               // broadcast to JS
+    }
 }
 
 void EngineListener::onCanvasUiSet(CLEDController *strip,
