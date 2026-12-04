@@ -17,7 +17,7 @@ class ChannelPollSignal {
   public:
     ChannelPollSignal() FL_NO_EXCEPT : mPending(false) {}
 
-    void notify() FL_NO_EXCEPT { mPending.store(true); }
+    FL_POLL_SIGNAL_ISR_ATTR void notify() FL_NO_EXCEPT { mPending.store(true); }
 
     bool wait(fl::u32 timeoutMs) FL_NO_EXCEPT {
         (void)timeoutMs;

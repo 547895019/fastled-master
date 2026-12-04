@@ -63,6 +63,7 @@ CountingSemaphoreESP32<LeastMaxValue>::~CountingSemaphoreESP32() {
 }
 
 template<ptrdiff_t LeastMaxValue>
+FL_SEMAPHORE_ISR_ATTR
 void CountingSemaphoreESP32<LeastMaxValue>::release(ptrdiff_t update) FL_NO_EXCEPT {
     FL_ASSERT(update >= 0, "CountingSemaphoreESP32: release update must be non-negative");
     FL_ASSERT(mHandle != nullptr, "CountingSemaphoreESP32::release() called on null semaphore");

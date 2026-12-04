@@ -27,11 +27,52 @@
 #include "fl/stl/span.h"
 #include "fl/stl/string.h"  // IWYU pragma: keep
 
+// The RMT driver's TX-done ISR calls invoke() on this slot, so the snapshot
+// it loads has to stay reachable while the flash cache is disabled. The
+// pointer itself is loaded from internal RAM (the slot is inlined in the
+// driver object), but the snapshot it points to is a heap block: make it
+// internal RAM when the ESP-IDF RMT cache-safe option is on.
+#if defined(FL_IS_ESP32) && defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+#include "fl/stl/allocator.h"
+#endif
+
 namespace fl {
 
 // Forward declarations
 class ChannelData;
 FASTLED_SHARED_PTR(ChannelData);
+
+namespace detail {
+
+/// @brief Allocate a poll-callback snapshot in memory the ISR can reach.
+template <typename T, typename... Args>
+inline T* newPollSnapshot(Args&&... args) {
+#if defined(FL_IS_ESP32) && defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+    void* mem = fl::InternalAlloc(sizeof(T));
+    if (mem == nullptr) {
+        return nullptr;
+    }
+    return new (mem) T(fl::forward<Args>(args)...);
+#else
+    return new T(fl::forward<Args>(args)...);  // ok bare allocation
+#endif
+}
+
+/// @brief Free a snapshot allocated by newPollSnapshot().
+template <typename T>
+inline void deletePollSnapshot(T* snapshot) {
+    if (snapshot == nullptr) {
+        return;
+    }
+#if defined(FL_IS_ESP32) && defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+    snapshot->~T();
+    fl::InternalFree(snapshot);
+#else
+    delete snapshot;  // ok bare allocation
+#endif
+}
+
+}  // namespace detail
 
 /// @brief Minimal interface for LED channel transmission drivers
 ///
@@ -112,7 +153,11 @@ public:
                 clear();
                 return;
             }
-            Snapshot* snapshot = new Snapshot(callback); // ok bare allocation
+            Snapshot* snapshot =
+                fl::detail::newPollSnapshot<Snapshot>(callback);
+            if (snapshot == nullptr) {
+                return;  // allocation failed: keep the previous handle
+            }
             retire(mSnapshot.exchange(snapshot, fl::memory_order_acq_rel));
         }
 
@@ -142,7 +187,7 @@ public:
         static void destroySnapshots(Snapshot* snapshot) FL_NO_EXCEPT {
             while (snapshot != nullptr) {
                 Snapshot* next = snapshot->next;
-                delete snapshot; // ok bare allocation
+                fl::detail::deletePollSnapshot(snapshot);
                 snapshot = next;
             }
         }

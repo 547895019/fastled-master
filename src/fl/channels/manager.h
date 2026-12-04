@@ -298,10 +298,14 @@ private:
     /// @note Runs async_run() on each iteration and delays intelligently to avoid busy-waiting
     FL_NO_INLINE bool waitForState(bool allowDraining, u32 timeoutMs) FL_NO_EXCEPT;
 
-    void notifyPollNeeded() FL_NO_EXCEPT;
+    /// @brief Signals the manager's wait primitive from a driver ISR.
+    /// @note Reached from transfer-done ISRs; must obey the same section
+    ///       rules as the ISR (IRAM when the cache may be disabled).
+    FL_POLL_SIGNAL_ISR_ATTR void notifyPollNeeded() FL_NO_EXCEPT;
     bool waitForPollNeededSignal(u32 timeoutMs) FL_NO_EXCEPT;
     u32 pollNeededWaitSliceMs(u32 startTime, u32 timeoutMs) const FL_NO_EXCEPT;
-    static void notifyPollNeededThunk(void* context) FL_NO_EXCEPT;
+    /// @brief Trampoline installed on drivers; invoked from their ISRs.
+    FL_POLL_SIGNAL_ISR_ATTR static void notifyPollNeededThunk(void* context) FL_NO_EXCEPT;
 
 private:
     /// @brief Engine registry entry (priority + shared pointer + runtime control)

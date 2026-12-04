@@ -65,11 +65,11 @@ ChannelManager::~ChannelManager() FL_NO_EXCEPT {
     // Shared drivers automatically cleaned up by shared_ptr destructors
 }
 
-void ChannelManager::notifyPollNeeded() FL_NO_EXCEPT {
+FL_POLL_SIGNAL_ISR_ATTR void ChannelManager::notifyPollNeeded() FL_NO_EXCEPT {
     mPollNeededSignal.notify();
 }
 
-void ChannelManager::notifyPollNeededThunk(void* context) FL_NO_EXCEPT {
+FL_POLL_SIGNAL_ISR_ATTR void ChannelManager::notifyPollNeededThunk(void* context) FL_NO_EXCEPT {
     if (context == nullptr) {
         return;
     }

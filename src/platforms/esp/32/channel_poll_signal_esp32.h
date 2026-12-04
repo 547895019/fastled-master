@@ -17,7 +17,7 @@ class ChannelPollSignal {
   public:
     ChannelPollSignal() FL_NO_EXCEPT : mSignal(0), mPending(false) {}
 
-    void notify() FL_NO_EXCEPT {
+    FL_POLL_SIGNAL_ISR_ATTR void notify() FL_NO_EXCEPT {
         const bool alreadyPending = mPending.exchange(true, fl::memory_order_acq_rel);
         if (!alreadyPending) {
             mSignal.release();

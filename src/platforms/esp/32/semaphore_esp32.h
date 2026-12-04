@@ -20,6 +20,16 @@
 #include "fl/stl/noexcept.h"
 // IWYU pragma: end_keep
 
+// release() is reached from transfer-done ISRs (ChannelPollSignal::notify on
+// the channel manager wake path). With CONFIG_RMT_TX_ISR_CACHE_SAFE the RMT TX
+// ISR runs with the flash cache disabled, so release() must be in IRAM.
+#if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+#include "esp_attr.h"
+#define FL_SEMAPHORE_ISR_ATTR IRAM_ATTR
+#else
+#define FL_SEMAPHORE_ISR_ATTR
+#endif
+
 namespace fl {
 namespace platforms {
 
@@ -61,6 +71,7 @@ public:
     /// @note On ESP32 this is ISR-aware and uses xSemaphoreGiveFromISR()
     ///       plus portYIELD_FROM_ISR() when called from interrupt context.
     /// @param update Number to add to the count (default 1)
+    FL_SEMAPHORE_ISR_ATTR
     void release(ptrdiff_t update = 1) FL_NO_EXCEPT;
 
     /// @brief Decrement the semaphore count, blocking if count is 0

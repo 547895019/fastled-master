@@ -63,6 +63,7 @@
     // IWYU pragma: end_keep
     FL_EXTERN_C_END
     #include "platforms/esp/32/drivers/rmt/rmt_5/rmt5_peripheral_esp.h"
+#include "platforms/esp/32/drivers/rmt/rmt_5/isr_attr.h"
     #include "platforms/esp/32/drivers/rmt/rmt_5/common.h"  // ESP32 constants (FASTLED_RMT5_CLOCK_HZ, IRAM_ATTR, etc.)
     #include "platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.h"  // RmtMemoryManager
     #include "platforms/esp/32/drivers/rmt/rmt_5/buffer_pool.h"  // RMTBufferPool
@@ -1504,7 +1505,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     }
 
     /// @brief ISR callback for transmission completion
-    static bool IRAM_ATTR transmitDoneCallback(
+    static bool FL_RMT_ISR_ATTR transmitDoneCallback(
         void* channel, const void* edata,
         void* user_data) FL_NO_EXCEPT;
 
@@ -1816,7 +1817,7 @@ void ChannelEngineRMTImpl::destroyLeastUsedChannels(size_t count) FL_NO_EXCEPT {
 ///
 /// This multi-layered approach provides both correctness (hardware wait) and
 /// fail-fast debugging (assertions catch any timing bugs).
-bool IRAM_ATTR ChannelEngineRMTImpl::transmitDoneCallback(
+bool FL_RMT_ISR_ATTR ChannelEngineRMTImpl::transmitDoneCallback(
     void* channel, const void* edata,
     void* user_data) FL_NO_EXCEPT {
     // Note: edata is rmt_tx_done_event_data_t* on ESP32, but we don't use it
@@ -1841,9 +1842,44 @@ bool IRAM_ATTR ChannelEngineRMTImpl::transmitDoneCallback(
 // Factory Method Implementation
 //=============================================================================
 
+#if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+// The RMT TX ISR dereferences ChannelState (its user_data) through the
+// peripheral's TxCallbackContext, and ESP-IDF rejects a user_data block that
+// is not in internal RAM when the cache-safe option is on. mChannels is
+// inlined storage inside the engine object, so the engine object itself has
+// to be internal; make_shared() routes through fl::aligned_alloc, which may
+// hand back PSRAM. Allocate the engine from internal RAM and keep it owned by
+// a shared_ptr with a matching deleter. The control block is not touched by
+// the ISR and may stay wherever the default allocator puts it.
+namespace {
+struct ChannelEngineRMTInternalDeleter {
+    void operator()(ChannelEngineRMT* engine) FL_NO_EXCEPT {
+        if (engine == nullptr) {
+            return;
+        }
+        // ChannelEngineRMTImpl is the concrete type that was placement-new'd;
+        // destroy it as such rather than through the base virtual destructor.
+        auto* impl = static_cast<ChannelEngineRMTImpl*>(engine);
+        impl->~ChannelEngineRMTImpl();
+        fl::InternalFree(impl);
+    }
+};
+}  // namespace
+
+fl::shared_ptr<ChannelEngineRMT> ChannelEngineRMT::create() FL_NO_EXCEPT {
+    void* mem = fl::InternalAlloc(sizeof(ChannelEngineRMTImpl));
+    if (mem == nullptr) {
+        FL_WARN("ChannelEngineRMT: internal RAM allocation failed");
+        return fl::shared_ptr<ChannelEngineRMT>();
+    }
+    auto* engine = new (mem) ChannelEngineRMTImpl();
+    return fl::shared_ptr<ChannelEngineRMT>(engine, ChannelEngineRMTInternalDeleter{});
+}
+#else
 fl::shared_ptr<ChannelEngineRMT> ChannelEngineRMT::create() FL_NO_EXCEPT {
     return fl::make_shared<ChannelEngineRMTImpl>();
 }
+#endif
 
 
 } // namespace fl

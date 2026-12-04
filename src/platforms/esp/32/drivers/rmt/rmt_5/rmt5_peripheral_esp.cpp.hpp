@@ -59,6 +59,7 @@ FL_EXTERN_C_END
 // FL_MEMORY_BARRIER for ISR synchronization
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/noexcept.h"
+#include "platforms/esp/32/drivers/rmt/rmt_5/isr_attr.h"
 
 namespace fl {
 namespace detail {
@@ -371,7 +372,7 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
 /// This static function matches ESP-IDF's rmt_tx_done_callback_t signature and
 /// forwards to the user's Rmt5TxDoneCallback. The adaptation is trivial since
 /// both channel and event data are passed through as opaque pointers.
-static bool FL_IRAM txDoneCallbackWrapper(
+static bool FL_RMT_ISR_ATTR txDoneCallbackWrapper(
     rmt_channel_handle_t channel,
     const rmt_tx_done_event_data_t* edata,
     void* user_data) FL_NO_EXCEPT {
@@ -629,15 +630,36 @@ struct Rmt5EncoderImpl {
     u32 mResetTicks;
 
     // Factory method to create encoder instance
+    //
+    // ESP-IDF calls encode()/reset() from the RMT TX ISR and, with
+    // CONFIG_RMT_TX_ISR_CACHE_SAFE, requires the encoder handle to live in
+    // internal RAM. Plain new() routes through libc malloc, which hands back
+    // PSRAM once CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0, so allocate the
+    // encoder from internal RAM instead. delCallback() is the only teardown
+    // path and frees with InternalFree() to stay paired.
     static Rmt5EncoderImpl* create(const ChipsetTiming& timing, u32 resolution_hz) FL_NO_EXCEPT {
+#if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+        void* mem = fl::InternalAlloc(sizeof(Rmt5EncoderImpl));
+        if (mem == nullptr) {
+            FL_WARN("Rmt5EncoderImpl::create: Failed to allocate encoder");
+            return nullptr;
+        }
+        Rmt5EncoderImpl* impl = new (mem) Rmt5EncoderImpl(timing, resolution_hz);
+#else
         Rmt5EncoderImpl* impl = new Rmt5EncoderImpl(timing, resolution_hz);  // ok bare allocation
+#endif
         if (impl == nullptr) {
             FL_WARN("Rmt5EncoderImpl::create: Failed to allocate encoder");
             return nullptr;
         }
         if (impl->getHandle() == nullptr) {
             FL_WARN("Rmt5EncoderImpl::create: Encoder initialization failed");
+#if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+            impl->~Rmt5EncoderImpl();
+            fl::InternalFree(impl);
+#else
             delete impl;  // ok bare allocation
+#endif
             return nullptr;
         }
         return impl;
@@ -679,7 +701,7 @@ private:
     // Static globals require 32-bit address loads via l32r, which needs literal
     // pool entries. Per-function IRAM sections cause the linker to place literals
     // after code, but l32r can only reference backward â€” causing link failure.
-    size_t FL_IRAM encode(rmt_channel_handle_t channel,
+    size_t FL_RMT_ISR_ATTR encode(rmt_channel_handle_t channel,
                           const void* primary_data, size_t data_size,
                           rmt_encode_state_t* ret_state) FL_NO_EXCEPT {
         rmt_encode_state_t session_state = RMT_ENCODING_RESET;
@@ -722,7 +744,7 @@ private:
         return encoded_symbols;
     }
 
-    esp_err_t FL_IRAM reset() FL_NO_EXCEPT {
+    esp_err_t FL_RMT_ISR_ATTR reset() FL_NO_EXCEPT {
         mState = 0;
         if (mBytesEncoder) {
             mBytesEncoder->reset(mBytesEncoder);
@@ -806,7 +828,7 @@ private:
     // Use reinterpret_cast (not fl::bit_cast) in FL_IRAM functions: bit_cast's
     // memcpy generates l32r literal pool entries that break Xtensa per-function
     // IRAM sections. Safe here because rmt_encoder_t base is the first member.
-    static size_t FL_IRAM encodeCallback(rmt_encoder_t* encoder,
+    static size_t FL_RMT_ISR_ATTR encodeCallback(rmt_encoder_t* encoder,
                                          rmt_channel_handle_t channel,
                                          const void* primary_data,
                                          size_t data_size,
@@ -815,14 +837,19 @@ private:
         return impl->encode(channel, primary_data, data_size, ret_state);
     }
 
-    static esp_err_t FL_IRAM resetCallback(rmt_encoder_t* encoder) FL_NO_EXCEPT {
+    static esp_err_t FL_RMT_ISR_ATTR resetCallback(rmt_encoder_t* encoder) FL_NO_EXCEPT {
         auto* impl = reinterpret_cast<Rmt5EncoderImpl*>(encoder); // ok reinterpret cast - first member
         return impl->reset();
     }
 
     static esp_err_t delCallback(rmt_encoder_t* encoder) FL_NO_EXCEPT {
         auto* impl = reinterpret_cast<Rmt5EncoderImpl*>(encoder); // ok reinterpret cast - first member
+#if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+        impl->~Rmt5EncoderImpl();
+        fl::InternalFree(impl);
+#else
         delete impl;  // ok bare allocation
+#endif
         return ESP_OK;
     }
 };
