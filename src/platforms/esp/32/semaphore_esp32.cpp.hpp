@@ -63,7 +63,10 @@ CountingSemaphoreESP32<LeastMaxValue>::~CountingSemaphoreESP32() {
 }
 
 template<ptrdiff_t LeastMaxValue>
-FL_SEMAPHORE_ISR_ATTR
+// FL_SEMAPHORE_ISR_ATTR is on the declaration in semaphore_esp32.h. The section
+// attribute must not be written twice: IRAM_ATTR appends __COUNTER__ to the
+// section name, so a second spelling would name a different section and be
+// rejected as conflicting.
 void CountingSemaphoreESP32<LeastMaxValue>::release(ptrdiff_t update) FL_NO_EXCEPT {
     FL_ASSERT(update >= 0, "CountingSemaphoreESP32: release update must be non-negative");
     FL_ASSERT(mHandle != nullptr, "CountingSemaphoreESP32::release() called on null semaphore");

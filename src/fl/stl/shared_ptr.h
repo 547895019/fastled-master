@@ -405,6 +405,9 @@ private:
     template<typename Y, typename Deleter, typename... Args>
     friend shared_ptr<Y> make_shared_with_deleter(Deleter d, Args&&... args) FL_NO_EXCEPT;
 
+    template<typename T_, typename Y_, typename Deleter_>
+    friend shared_ptr<T_> adopt_shared_with_deleter(Y_* obj, Deleter_ d) FL_NO_EXCEPT;
+
     template<typename Y, typename A, typename... Args>
     friend shared_ptr<Y> adl_barrier::allocate_shared(const A& alloc, Args&&... args) FL_NO_EXCEPT;
 
@@ -459,6 +462,27 @@ shared_ptr<T> make_shared_with_deleter(Deleter d, Args&&... args) FL_NO_EXCEPT {
     //new(control->get_object()) T(fl::forward<Args>(args)...);
     //control->object_constructed = true;
     return shared_ptr<T>(obj, control, detail::make_shared_tag{});
+}
+
+/// @brief Take ownership of an object the caller already allocated.
+///
+/// Same ownership contract as make_shared_with_deleter(), except the object
+/// memory is the caller's responsibility. Used when an object must live in a
+/// specific memory region (e.g. internal RAM on ESP32) that the default
+/// allocator would not choose; `d` must release the memory the same way it
+/// was obtained.
+template<typename T, typename Y, typename Deleter>
+shared_ptr<T> adopt_shared_with_deleter(Y* obj, Deleter d) FL_NO_EXCEPT {
+    if (obj == nullptr) {
+        return shared_ptr<T>();
+    }
+    T* ptr = static_cast<T*>(obj);
+    auto* control = new detail::ControlBlock<Y, Deleter>(obj, d);
+    if (control == nullptr) {
+        d(obj);
+        return shared_ptr<T>(); // OOM — see make_shared
+    }
+    return shared_ptr<T>(ptr, control, detail::make_shared_tag{});
 }
 
 // NEW: Creates a shared_ptr that does not modify the reference count

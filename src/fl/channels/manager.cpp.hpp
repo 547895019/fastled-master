@@ -65,11 +65,14 @@ ChannelManager::~ChannelManager() FL_NO_EXCEPT {
     // Shared drivers automatically cleaned up by shared_ptr destructors
 }
 
-FL_POLL_SIGNAL_ISR_ATTR void ChannelManager::notifyPollNeeded() FL_NO_EXCEPT {
+// FL_POLL_SIGNAL_ISR_ATTR is on the declarations in manager.h; the attribute
+// must not be spelled again on the definitions (IRAM_ATTR derives the section
+// name from __COUNTER__, so a second spelling names a different section).
+void ChannelManager::notifyPollNeeded() FL_NO_EXCEPT {
     mPollNeededSignal.notify();
 }
 
-FL_POLL_SIGNAL_ISR_ATTR void ChannelManager::notifyPollNeededThunk(void* context) FL_NO_EXCEPT {
+void ChannelManager::notifyPollNeededThunk(void* context) FL_NO_EXCEPT {
     if (context == nullptr) {
         return;
     }

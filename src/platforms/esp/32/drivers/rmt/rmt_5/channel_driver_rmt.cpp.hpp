@@ -1817,7 +1817,10 @@ void ChannelEngineRMTImpl::destroyLeastUsedChannels(size_t count) FL_NO_EXCEPT {
 ///
 /// This multi-layered approach provides both correctness (hardware wait) and
 /// fail-fast debugging (assertions catch any timing bugs).
-bool FL_RMT_ISR_ATTR ChannelEngineRMTImpl::transmitDoneCallback(
+// FL_RMT_ISR_ATTR is on the in-class declaration; the attribute must not be
+// spelled again on the out-of-class definition (IRAM_ATTR derives the section
+// name from __COUNTER__, so a second spelling names a different section).
+bool ChannelEngineRMTImpl::transmitDoneCallback(
     void* channel, const void* edata,
     void* user_data) FL_NO_EXCEPT {
     // Note: edata is rmt_tx_done_event_data_t* on ESP32, but we don't use it
@@ -1853,15 +1856,13 @@ bool FL_RMT_ISR_ATTR ChannelEngineRMTImpl::transmitDoneCallback(
 // the ISR and may stay wherever the default allocator puts it.
 namespace {
 struct ChannelEngineRMTInternalDeleter {
-    void operator()(ChannelEngineRMT* engine) FL_NO_EXCEPT {
+    using Pointer = ChannelEngineRMTImpl*;
+    void operator()(ChannelEngineRMTImpl* engine) FL_NO_EXCEPT {
         if (engine == nullptr) {
             return;
         }
-        // ChannelEngineRMTImpl is the concrete type that was placement-new'd;
-        // destroy it as such rather than through the base virtual destructor.
-        auto* impl = static_cast<ChannelEngineRMTImpl*>(engine);
-        impl->~ChannelEngineRMTImpl();
-        fl::InternalFree(impl);
+        engine->~ChannelEngineRMTImpl();
+        fl::InternalFree(engine);
     }
 };
 }  // namespace
@@ -1873,7 +1874,8 @@ fl::shared_ptr<ChannelEngineRMT> ChannelEngineRMT::create() FL_NO_EXCEPT {
         return fl::shared_ptr<ChannelEngineRMT>();
     }
     auto* engine = new (mem) ChannelEngineRMTImpl();
-    return fl::shared_ptr<ChannelEngineRMT>(engine, ChannelEngineRMTInternalDeleter{});
+    return fl::adopt_shared_with_deleter<ChannelEngineRMT>(
+        engine, ChannelEngineRMTInternalDeleter{});
 }
 #else
 fl::shared_ptr<ChannelEngineRMT> ChannelEngineRMT::create() FL_NO_EXCEPT {
