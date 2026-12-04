@@ -62,16 +62,16 @@ CountingSemaphoreESP32<LeastMaxValue>::~CountingSemaphoreESP32() {
     }
 }
 
-template<ptrdiff_t LeastMaxValue>
-// FL_SEMAPHORE_ISR_ATTR is on the declaration in semaphore_esp32.h. The section
-// attribute must not be written twice: IRAM_ATTR appends __COUNTER__ to the
-// section name, so a second spelling would name a different section and be
-// rejected as conflicting.
-void CountingSemaphoreESP32<LeastMaxValue>::release(ptrdiff_t update) FL_NO_EXCEPT {
-    FL_ASSERT(update >= 0, "CountingSemaphoreESP32: release update must be non-negative");
-    FL_ASSERT(mHandle != nullptr, "CountingSemaphoreESP32::release() called on null semaphore");
+namespace {
 
-    SemaphoreHandle_t handle = static_cast<SemaphoreHandle_t>(mHandle);
+// Shared body of CountingSemaphoreESP32<N>::release(). One plain function, so
+// it occupies an IRAM input section of its own (see the specialisation below
+// for why that matters).
+FL_SEMAPHORE_ISR_ATTR
+void semaphoreRelease(void* handle_storage, ptrdiff_t update) FL_NO_EXCEPT {
+    FL_ASSERT(update >= 0, "CountingSemaphoreESP32: release update must be non-negative");
+
+    SemaphoreHandle_t handle = static_cast<SemaphoreHandle_t>(handle_storage);
 
     // Release the semaphore 'update' times
     for (ptrdiff_t i = 0; i < update; ++i) {
@@ -93,6 +93,35 @@ void CountingSemaphoreESP32<LeastMaxValue>::release(ptrdiff_t update) FL_NO_EXCE
         }
     }
 }
+
+}  // namespace
+
+template<ptrdiff_t LeastMaxValue>
+void CountingSemaphoreESP32<LeastMaxValue>::release(ptrdiff_t update) FL_NO_EXCEPT {
+    FL_ASSERT(mHandle != nullptr, "CountingSemaphoreESP32::release() called on null semaphore");
+    semaphoreRelease(mHandle, update);
+}
+
+#if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+// Only the <1> (binary) instance is released from an ISR: it is the wait
+// primitive behind ChannelPollSignalESP32, which the RMT TX-done ISR notifies.
+// The other explicit instantiations are never released from ISR context and
+// stay in flash.
+//
+// The IRAM attribute is written on the specialisation's definition, once. It
+// must not also appear on the primary template's declaration: IRAM_ATTR
+// derives its section name from __COUNTER__, and the six instantiations of the
+// primary template would then share a single .iram1.N input section. With six
+// functions in one section the linker places all their literals after the last
+// function, and Xtensa l32r can only reference backwards:
+//   "dangerous relocation: l32r: literal placed after use".
+template<>
+FL_SEMAPHORE_ISR_ATTR
+void CountingSemaphoreESP32<1>::release(ptrdiff_t update) FL_NO_EXCEPT {
+    FL_ASSERT(mHandle != nullptr, "CountingSemaphoreESP32::release() called on null semaphore");
+    semaphoreRelease(mHandle, update);
+}
+#endif
 
 template<ptrdiff_t LeastMaxValue>
 void CountingSemaphoreESP32<LeastMaxValue>::acquire() FL_NO_EXCEPT {

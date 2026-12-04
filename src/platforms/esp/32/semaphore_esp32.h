@@ -22,7 +22,9 @@
 
 // release() is reached from transfer-done ISRs (ChannelPollSignal::notify on
 // the channel manager wake path). With CONFIG_RMT_TX_ISR_CACHE_SAFE the RMT TX
-// ISR runs with the flash cache disabled, so release() must be in IRAM.
+// ISR runs with the flash cache disabled, so the <1> (binary) instance's
+// release() must be in IRAM; see the explicit specialisation in
+// semaphore_esp32.cpp.hpp for why only that instance is placed there.
 #if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
 #include "esp_attr.h"
 #define FL_SEMAPHORE_ISR_ATTR IRAM_ATTR
@@ -71,7 +73,6 @@ public:
     /// @note On ESP32 this is ISR-aware and uses xSemaphoreGiveFromISR()
     ///       plus portYIELD_FROM_ISR() when called from interrupt context.
     /// @param update Number to add to the count (default 1)
-    FL_SEMAPHORE_ISR_ATTR
     void release(ptrdiff_t update = 1) FL_NO_EXCEPT;
 
     /// @brief Decrement the semaphore count, blocking if count is 0
