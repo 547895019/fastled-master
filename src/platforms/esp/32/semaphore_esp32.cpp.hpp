@@ -103,20 +103,11 @@ void CountingSemaphoreESP32<LeastMaxValue>::release(ptrdiff_t update) FL_NO_EXCE
 }
 
 #if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
-// Only the <1> (binary) instance is released from an ISR: it is the wait
-// primitive behind ChannelPollSignalESP32, which the RMT TX-done ISR notifies.
-// The other explicit instantiations are never released from ISR context and
-// stay in flash.
-//
-// The IRAM attribute is written on the specialisation's definition, once. It
-// must not also appear on the primary template's declaration: IRAM_ATTR
-// derives its section name from __COUNTER__, and the six instantiations of the
-// primary template would then share a single .iram1.N input section. With six
-// functions in one section the linker places all their literals after the last
-// function, and Xtensa l32r can only reference backwards:
-//   "dangerous relocation: l32r: literal placed after use".
+// Definition of the <1> specialisation that is declared, with the IRAM
+// attribute, in semaphore_esp32.h. Only the binary instance is released from
+// an ISR; the other explicit instantiations stay in flash. The attribute is
+// deliberately not repeated here, see the declaration for why.
 template<>
-FL_SEMAPHORE_ISR_ATTR
 void CountingSemaphoreESP32<1>::release(ptrdiff_t update) FL_NO_EXCEPT {
     FL_ASSERT(mHandle != nullptr, "CountingSemaphoreESP32::release() called on null semaphore");
     semaphoreRelease(mHandle, update);

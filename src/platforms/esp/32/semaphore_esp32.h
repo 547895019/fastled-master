@@ -108,6 +108,21 @@ public:
     }
 };
 
+#if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
+// The <1> (binary) instance is the wait primitive behind
+// ChannelPollSignalESP32, which the RMT TX-done ISR notifies, so its
+// release() has to be in IRAM. This is an explicit specialisation rather than
+// an attribute on the primary template: IRAM_ATTR derives its section name
+// from __COUNTER__, and an attribute on the primary template would put all six
+// instantiations into one .iram1.N input section, where the linker places the
+// literals after the last function and Xtensa l32r (backward-only) cannot
+// reach them. The attribute is written here, on the declaration, once; the
+// definition in semaphore_esp32.cpp.hpp must not repeat it.
+template<>
+FL_SEMAPHORE_ISR_ATTR
+void CountingSemaphoreESP32<1>::release(ptrdiff_t update) FL_NO_EXCEPT;
+#endif
+
 // Define FASTLED_MULTITHREADED for ESP32 (has FreeRTOS)
 #ifndef FASTLED_MULTITHREADED
 #define FASTLED_MULTITHREADED 1
