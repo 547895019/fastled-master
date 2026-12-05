@@ -1303,6 +1303,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             // encoder then only copies symbols verbatim during refill, which
             // mirrors the legacy RMT4 driver and drops the bit-by-bit bytes
             // encoder out of the ~38.4 us ping-pong window on ESP32-S2.
+#if FASTLED_RMT5_PREENCODE_SYMBOLS && !defined(FASTLED_STUB_IMPL)
             if (flUsePreEncodedSymbols() && !channel->useDMA) {
                 const fl::size symbol_count = dataSize * 8 + 1;
                 const fl::size symbol_bytes = symbol_count * sizeof(rmt_symbol_word_t);
@@ -1341,7 +1342,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 // The symbol buffer rides the same pooledBuffer lifetime
                 // contract: released on TX completion in releaseChannel().
                 channel->pooledBuffer = symbolBuffer;
-            } else {
+            } else
+#endif  // FASTLED_RMT5_PREENCODE_SYMBOLS && !defined(FASTLED_STUB_IMPL)
+            {
                 // Store pooled buffer in channel state for release on completion
                 channel->pooledBuffer = pooledBuffer;
             }
