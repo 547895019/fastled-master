@@ -118,6 +118,8 @@ public:
     bool waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT override = 0;
     void* createEncoder(const ChipsetTiming& timing,
                         u32 resolution_hz) FL_NO_EXCEPT override = 0;
+    void* createPreEncodedEncoder(const ChipsetTiming& timing,
+                                  u32 resolution_hz) FL_NO_EXCEPT override = 0;
     void deleteEncoder(void* encoder_handle) FL_NO_EXCEPT override = 0;
     bool resetEncoder(void* encoder_handle) FL_NO_EXCEPT override = 0;
     bool registerTxCallback(void* channel_handle,

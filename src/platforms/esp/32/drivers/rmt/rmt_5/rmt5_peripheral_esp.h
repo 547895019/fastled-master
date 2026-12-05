@@ -41,8 +41,13 @@
 #if FASTLED_RMT5
 
 #include "platforms/esp/32/drivers/rmt/rmt_5/irmt5_peripheral.h"
+#include "fl/chipsets/led_timing.h"
 #include "fl/stl/singleton.h"
 #include "fl/stl/noexcept.h"
+
+// rmt_symbol_word_t for flExpandPixelsToSymbols below. IDF 6 moved the HAL
+// types into esp_hal_rmt; older releases keep them in hal.
+#include "hal/rmt_types.h"
 
 namespace fl {
 namespace detail {
@@ -90,6 +95,8 @@ public:
     bool waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT override = 0;
     void* createEncoder(const ChipsetTiming& timing,
                         u32 resolution_hz) FL_NO_EXCEPT override = 0;
+    void* createPreEncodedEncoder(const ChipsetTiming& timing,
+                                  u32 resolution_hz) FL_NO_EXCEPT override = 0;
     void deleteEncoder(void* encoder_handle) FL_NO_EXCEPT override = 0;
     bool resetEncoder(void* encoder_handle) FL_NO_EXCEPT override = 0;
     bool registerTxCallback(void* channel_handle,
@@ -106,6 +113,24 @@ protected:
     /// @brief Protected constructor for singleton
     Rmt5PeripheralESP() = default;
 };
+
+/// @brief Expand a pixel byte buffer into pre-built RMT symbols
+/// @param timing Chipset timing parameters (T1, T2, T3, RESET)
+/// @param resolution_hz Channel clock resolution (must match channel config)
+/// @param pixels Pixel byte buffer (RGB/GRB)
+/// @param pixel_bytes Size of the pixel buffer in bytes
+/// @param out_symbols Destination symbol array
+/// @param out_capacity_symbols Capacity of out_symbols in symbols
+/// @return Number of symbols written (pixel_bytes*8 + 1 RESET symbol), or 0 on error
+///
+/// Task-side helper for the pre-encoded transmission mode. Uses the exact
+/// same tick math and rounding as the bytes encoder, so the emitted waveform
+/// is bit-for-bit identical to the non-pre-encoded path. The RESET symbol is
+/// appended so the ISR-side encoder only performs one verbatim copy pass.
+size_t flExpandPixelsToSymbols(const ChipsetTiming& timing, u32 resolution_hz,
+                               const u8* pixels, size_t pixel_bytes,
+                               rmt_symbol_word_t* out_symbols,
+                               size_t out_capacity_symbols) FL_NO_EXCEPT;
 
 } // namespace detail
 } // namespace fl

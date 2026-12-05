@@ -157,6 +157,33 @@ FL_NO_INLINE FL_COLD void emitPendingChannelLog(
 } // namespace
 #endif
 
+//=============================================================================
+// Pre-Encoded Transmission Mode
+//=============================================================================
+// Mirrors the legacy RMT4 driver flow: expand the entire frame into RMT
+// symbols on the task side, then the ISR only copies symbols during refill.
+// This removes the bit-by-bit bytes encoder from the ping-pong refill window,
+// which on ESP32-S2 is only 32 symbols (~38.4 us at SM16703 timing) because
+// the 4-channel memory-pressure policy demotes single strips to 64 symbols.
+// Off by default everywhere except ESP32-S2 (no RMT DMA, always non-DMA); a
+// downstream build can force either behavior by defining the override macro.
+
+#ifndef FASTLED_RMT5_PREENCODE_SYMBOLS
+    #if defined(FL_IS_ESP_32S2)
+        #define FASTLED_RMT5_PREENCODE_SYMBOLS 1
+    #else
+        #define FASTLED_RMT5_PREENCODE_SYMBOLS 0
+    #endif
+#endif
+
+#if FASTLED_RMT5_PREENCODE_SYMBOLS && !defined(FASTLED_STUB_IMPL)
+// On the ESP32 TU the real peripheral header provides detail::flExpandPixelsToSymbols.
+static bool flUsePreEncodedSymbols() FL_NO_EXCEPT { return true; }
+using detail::flExpandPixelsToSymbols;
+#else
+static bool flUsePreEncodedSymbols() FL_NO_EXCEPT { return false; }
+#endif
+
 #if FL_HAS_WARN
 namespace {
 
@@ -1009,7 +1036,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         state->transmissionComplete.store(false, fl::memory_order_release);
 
         // Create encoder for this channel
-        state->encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
+        state->encoder = flUsePreEncodedSymbols()
+            ? mPeripheral.createPreEncodedEncoder(timing, FASTLED_RMT5_CLOCK_HZ)
+            : mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
         if (!state->encoder) {
 #if FL_HAS_WARN
             emitRmtChannelWarning(
@@ -1109,7 +1138,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             }
 
             // Create new encoder with updated timing
-            state->encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
+            state->encoder = flUsePreEncodedSymbols()
+                ? mPeripheral.createPreEncodedEncoder(timing, FASTLED_RMT5_CLOCK_HZ)
+                : mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
             if (!state->encoder) {
                 FL_WARN("Failed to recreate encoder with new timing");
                 // Channel is still valid but encoder is broken - mark channel
@@ -1267,8 +1298,53 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             // Note: writeWithPadding uses zero padding since RMT can handle any byte array size
             pending.data->writeWithPadding(pooledBuffer);
 
-            // Store pooled buffer in channel state for release on completion
-            channel->pooledBuffer = pooledBuffer;
+            // Pre-encoded mode: expand the whole frame into RMT symbols (plus
+            // the trailing RESET symbol) on the task side. The ISR-side
+            // encoder then only copies symbols verbatim during refill, which
+            // mirrors the legacy RMT4 driver and drops the bit-by-bit bytes
+            // encoder out of the ~38.4 us ping-pong window on ESP32-S2.
+            if (flUsePreEncodedSymbols() && !channel->useDMA) {
+                const fl::size symbol_count = dataSize * 8 + 1;
+                const fl::size symbol_bytes = symbol_count * sizeof(rmt_symbol_word_t);
+                fl::span<u8> symbolBuffer = mBufferPool.acquireInternal(symbol_bytes);
+                if (symbolBuffer.empty()) {
+#if FL_HAS_WARN
+                    emitPendingChannelLog(PendingChannelLog::BUFFER_ACQUIRE_FAILED,
+                                          pending.pin, symbol_bytes, channel->useDMA);
+#endif
+                    mBufferPool.releaseInternal(pooledBuffer);
+                    releaseChannel(channel);
+                    ++i;
+                    continue;
+                }
+
+                const fl::size written = flExpandPixelsToSymbols(
+                    pending.timing, FASTLED_RMT5_CLOCK_HZ,
+                    pooledBuffer.data(), dataSize,
+                    reinterpret_cast<rmt_symbol_word_t*>(symbolBuffer.data()),
+                    symbol_count);
+                if (written == 0) {
+#if FL_HAS_WARN
+                    FL_WARN("Pre-encoded expansion failed for pin " << pending.pin);
+#endif
+                    mBufferPool.releaseInternal(symbolBuffer);
+                    mBufferPool.releaseInternal(pooledBuffer);
+                    releaseChannel(channel);
+                    ++i;
+                    continue;
+                }
+
+                // The byte staging buffer is no longer needed once the symbol
+                // array is built; release it now so the pool slot stays free.
+                mBufferPool.releaseInternal(pooledBuffer);
+
+                // The symbol buffer rides the same pooledBuffer lifetime
+                // contract: released on TX completion in releaseChannel().
+                channel->pooledBuffer = symbolBuffer;
+            } else {
+                // Store pooled buffer in channel state for release on completion
+                channel->pooledBuffer = pooledBuffer;
+            }
 
             bool enable_success = mPeripheral.enableChannel(channel->channel);
             if (!enable_success) {
@@ -1299,13 +1375,14 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             // NOTE: Only call syncCache() for DMA buffers.
             // Non-DMA buffers use internal SRAM (no cache coherency issues).
             if (channel->useDMA) {
-                mPeripheral.syncCache(pooledBuffer.data(), pooledBuffer.size());
+                mPeripheral.syncCache(channel->pooledBuffer.data(),
+                                      channel->pooledBuffer.size());
             }
 
             // Pass pooled buffer (DRAM/DMA) instead of PSRAM pointer
             bool tx_success = mPeripheral.transmit(channel->channel, channel->encoder,
-                                                    pooledBuffer.data(),
-                                                    pooledBuffer.size());
+                                                    channel->pooledBuffer.data(),
+                                                    channel->pooledBuffer.size());
             if (!tx_success) {
 #if FL_HAS_WARN
                 emitPendingChannelLog(PendingChannelLog::TRANSMIT_FAILED,

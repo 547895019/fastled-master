@@ -288,6 +288,20 @@ public:
     virtual void* createEncoder(const ChipsetTiming& timing,
                                  u32 resolution_hz) FL_NO_EXCEPT = 0;
 
+    /// @brief Create a pre-encoded-symbol encoder for LED chipset timing
+    /// @param timing Chipset timing parameters (T1, T2, T3, RESET)
+    /// @param resolution_hz Channel clock resolution (must match channel config)
+    /// @return Encoder handle (opaque void*), or nullptr on error
+    ///
+    /// Same contract as createEncoder(), except the encoder expects the
+    /// transmit() payload to be a fully pre-expanded RMT symbol array (each
+    /// rmt_symbol_word_t already carrying the high/low durations for one
+    /// data bit, with the RESET symbol appended by the caller). The encoder
+    /// copies symbols verbatim instead of encoding pixel bytes bit-by-bit,
+    /// which keeps the ISR-side refill work down to a plain symbol copy.
+    virtual void* createPreEncodedEncoder(const ChipsetTiming& timing,
+                                          u32 resolution_hz) FL_NO_EXCEPT = 0;
+
     /// @brief Delete encoder and free resources
     /// @param encoder_handle Encoder handle from createEncoder()
     ///

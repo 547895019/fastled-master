@@ -84,6 +84,8 @@ public:
     bool waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT override;
     void* createEncoder(const ChipsetTiming& timing,
                         u32 resolution_hz) FL_NO_EXCEPT override;
+    void* createPreEncodedEncoder(const ChipsetTiming& timing,
+                                  u32 resolution_hz) FL_NO_EXCEPT override;
     void deleteEncoder(void* encoder_handle) FL_NO_EXCEPT override;
     bool resetEncoder(void* encoder_handle) FL_NO_EXCEPT override;
     bool registerTxCallback(void* channel_handle,
@@ -444,6 +446,13 @@ void* Rmt5PeripheralMockImpl::createEncoder(const ChipsetTiming& timing,
     FL_DBG("RMT5_MOCK: Created encoder " << encoder_id << " (resolution: " << resolution_hz << " Hz)");
 
     return handle;
+}
+
+void* Rmt5PeripheralMockImpl::createPreEncodedEncoder(const ChipsetTiming& timing,
+                                                      u32 resolution_hz) FL_NO_EXCEPT {
+    // The mock does not distinguish encoding modes: the transmission capture
+    // records the raw payload either way.
+    return createEncoder(timing, resolution_hz);
 }
 
 void Rmt5PeripheralMockImpl::deleteEncoder(void* encoder_handle) FL_NO_EXCEPT {

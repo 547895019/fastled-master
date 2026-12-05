@@ -119,6 +119,8 @@ public:
     bool waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT override;
     void* createEncoder(const ChipsetTiming& timing,
                         u32 resolution_hz) FL_NO_EXCEPT override;
+    void* createPreEncodedEncoder(const ChipsetTiming& timing,
+                                  u32 resolution_hz) FL_NO_EXCEPT override;
     void deleteEncoder(void* encoder_handle) FL_NO_EXCEPT override;
     bool resetEncoder(void* encoder_handle) FL_NO_EXCEPT override;
     bool registerTxCallback(void* channel_handle,
@@ -619,6 +621,15 @@ struct Rmt5EncoderImpl {
     // Encoder state machine counter (0 = data, 1 = reset)
     int mState;
 
+    // Pre-encoded mode: the transmit() payload is already a fully expanded
+    // RMT symbol array (RESET symbol appended by the caller), so the ISR-side
+    // encode path only has to copy symbols verbatim via mCopyEncoder. This
+    // mirrors the legacy RMT4 driver's "pre-expand the whole frame, then
+    // rmt_write_items()" flow and removes the bit-by-bit bytes encoder from
+    // the refill deadline. mPreEncoded is set at creation time and never
+    // changes afterwards.
+    bool mPreEncoded;
+
     // Reset pulse symbol (low signal for RESET microseconds)
     rmt_symbol_word_t mResetCode;
 
@@ -637,16 +648,17 @@ struct Rmt5EncoderImpl {
     // PSRAM once CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0, so allocate the
     // encoder from internal RAM instead. delCallback() is the only teardown
     // path and frees with InternalFree() to stay paired.
-    static Rmt5EncoderImpl* create(const ChipsetTiming& timing, u32 resolution_hz) FL_NO_EXCEPT {
+    static Rmt5EncoderImpl* create(const ChipsetTiming& timing, u32 resolution_hz,
+                                   bool pre_encoded = false) FL_NO_EXCEPT {
 #if defined(CONFIG_RMT_TX_ISR_CACHE_SAFE)
         void* mem = fl::InternalAlloc(sizeof(Rmt5EncoderImpl));
         if (mem == nullptr) {
             FL_WARN("Rmt5EncoderImpl::create: Failed to allocate encoder");
             return nullptr;
         }
-        Rmt5EncoderImpl* impl = new (mem) Rmt5EncoderImpl(timing, resolution_hz);
+        Rmt5EncoderImpl* impl = new (mem) Rmt5EncoderImpl(timing, resolution_hz, pre_encoded);
 #else
-        Rmt5EncoderImpl* impl = new Rmt5EncoderImpl(timing, resolution_hz);  // ok bare allocation
+        Rmt5EncoderImpl* impl = new Rmt5EncoderImpl(timing, resolution_hz, pre_encoded);  // ok bare allocation
 #endif
         if (impl == nullptr) {
             FL_WARN("Rmt5EncoderImpl::create: Failed to allocate encoder");
@@ -677,8 +689,10 @@ struct Rmt5EncoderImpl {
 
 private:
     // Private constructor - use create() factory method
-    Rmt5EncoderImpl(const ChipsetTiming& timing, u32 resolution_hz) FL_NO_EXCEPT
+    Rmt5EncoderImpl(const ChipsetTiming& timing, u32 resolution_hz,
+                    bool pre_encoded = false) FL_NO_EXCEPT
         : mBytesEncoder(nullptr), mCopyEncoder(nullptr), mState(0),
+          mPreEncoded(pre_encoded),
           mBit0HighTicks(0), mBit0LowTicks(0), mBit1HighTicks(0),
           mBit1LowTicks(0), mResetTicks(0) {
         base.encode = Rmt5EncoderImpl::encodeCallback;
@@ -707,6 +721,24 @@ private:
         rmt_encode_state_t session_state = RMT_ENCODING_RESET;
         rmt_encode_state_t state = RMT_ENCODING_RESET;
         size_t encoded_symbols = 0;
+
+        // Pre-encoded mode: the payload is already a symbol array (with the
+        // RESET symbol appended by the caller), so a single verbatim copy via
+        // the copy encoder completes the session. No bit-by-bit encoding runs
+        // in the ISR and the state machine stays at 0. The copy encoder
+        // handles MEM_FULL truncation internally across ISR refills.
+        if (mPreEncoded) {
+            encoded_symbols += mCopyEncoder->encode(mCopyEncoder, channel, primary_data,
+                                                    data_size, &session_state);
+            if (session_state & RMT_ENCODING_COMPLETE) {
+                state = static_cast<rmt_encode_state_t>(state | RMT_ENCODING_COMPLETE);
+            }
+            if (session_state & RMT_ENCODING_MEM_FULL) {
+                state = static_cast<rmt_encode_state_t>(state | RMT_ENCODING_MEM_FULL);
+            }
+            *ret_state = state;
+            return encoded_symbols;
+        }
 
         switch (mState) {
         case 0:
@@ -746,6 +778,13 @@ private:
 
     esp_err_t FL_RMT_ISR_ATTR reset() FL_NO_EXCEPT {
         mState = 0;
+        if (mPreEncoded) {
+            // Pre-encoded mode only ever drives the copy encoder.
+            if (mCopyEncoder) {
+                mCopyEncoder->reset(mCopyEncoder);
+            }
+            return ESP_OK;
+        }
         if (mBytesEncoder) {
             mBytesEncoder->reset(mBytesEncoder);
         }
@@ -868,6 +907,67 @@ void* Rmt5PeripheralESPImpl::createEncoder(const ChipsetTiming& timing,
 
     FL_LOG_RMT("RMT5_PERIPH: Encoder created successfully");
     return static_cast<void*>(encoder->getHandle());
+}
+
+void* Rmt5PeripheralESPImpl::createPreEncodedEncoder(const ChipsetTiming& timing,
+                                                     u32 resolution_hz) FL_NO_EXCEPT {
+    Rmt5EncoderImpl* encoder = Rmt5EncoderImpl::create(timing, resolution_hz, true);
+    if (encoder == nullptr) {
+        FL_WARN("Rmt5PeripheralESP: Failed to create pre-encoded encoder");
+        return nullptr;
+    }
+
+    FL_LOG_RMT("RMT5_PERIPH: Pre-encoded encoder created successfully");
+    return static_cast<void*>(encoder->getHandle());
+}
+
+size_t flExpandPixelsToSymbols(const ChipsetTiming& timing, u32 resolution_hz,
+                               const u8* pixels, size_t pixel_bytes,
+                               rmt_symbol_word_t* out_symbols,
+                               size_t out_capacity_symbols) FL_NO_EXCEPT {
+    if (pixels == nullptr || out_symbols == nullptr || resolution_hz == 0) {
+        return 0;
+    }
+
+    // Same tick math as Rmt5EncoderImpl::initialize(): identical rounding so
+    // the pre-expanded waveform matches the bytes encoder bit-for-bit.
+    const u64 ns_per_tick = 1000000000ULL / resolution_hz;
+    const u64 half_ns_per_tick = ns_per_tick / 2;
+    const u32 bit0_high = static_cast<u32>((timing.T1 + half_ns_per_tick) / ns_per_tick);
+    const u32 bit0_low = static_cast<u32>((timing.T2 + timing.T3 + half_ns_per_tick) / ns_per_tick);
+    const u32 bit1_high = static_cast<u32>((timing.T1 + timing.T2 + half_ns_per_tick) / ns_per_tick);
+    const u32 bit1_low = static_cast<u32>((timing.T3 + half_ns_per_tick) / ns_per_tick);
+    const u32 reset_ticks = static_cast<u32>((timing.RESET * 1000ULL + half_ns_per_tick) / ns_per_tick);
+
+    const size_t total_symbols = pixel_bytes * 8 + 1;
+    if (total_symbols > out_capacity_symbols) {
+        return 0;
+    }
+
+    size_t symbol_index = 0;
+    for (size_t byte_index = 0; byte_index < pixel_bytes; ++byte_index) {
+        const u32 byte_value = pixels[byte_index];
+        for (int bit = 7; bit >= 0; --bit) {  // MSB-first, matches bytes_config.flags.msb_first
+            const bool one = ((byte_value >> bit) & 1U) != 0U;
+            rmt_symbol_word_t symbol = {};
+            symbol.duration0 = one ? bit1_high : bit0_high;
+            symbol.level0 = 1;
+            symbol.duration1 = one ? bit1_low : bit0_low;
+            symbol.level1 = 0;
+            out_symbols[symbol_index++] = symbol;
+        }
+    }
+
+    // RESET/latch pulse appended so the ISR-side encoder needs a single
+    // verbatim copy pass over the whole payload.
+    rmt_symbol_word_t reset_symbol = {};
+    reset_symbol.duration0 = reset_ticks;
+    reset_symbol.level0 = 0;
+    reset_symbol.duration1 = 0;
+    reset_symbol.level1 = 0;
+    out_symbols[symbol_index++] = reset_symbol;
+
+    return symbol_index;
 }
 
 void Rmt5PeripheralESPImpl::deleteEncoder(void* encoder_handle) FL_NO_EXCEPT {
