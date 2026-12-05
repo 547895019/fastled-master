@@ -327,7 +327,15 @@ size_t RmtMemoryManager::calculateMemoryBlocks(bool networkActive) FL_NO_EXCEPT 
             : static_cast<size_t>(4);
     bool memory_pressure =
         (requested_blocks > 1 &&
-         channels_at_requested_rate < kMemoryPressureThreshold);
+         channels_at_requested_rate < kMemoryPressureThreshold
+#if defined(FL_IS_ESP_32S2)
+         // S2 flicker experiment: let the FIRST TX channel keep the
+         // requested 2x buffer (128 symbols) before demotion kicks in.
+         // Later allocations still demote to 1 block, so multi-strip
+         // coexistence is preserved (128 + 64x3 = 256 words).
+         && allocated_tx_channels > 0
+#endif
+        );
 
     if (memory_pressure) {
         FL_LOG_RMT("Adaptive RMT allocation: Memory pressure detected");
